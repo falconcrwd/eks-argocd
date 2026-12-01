@@ -1,4 +1,7 @@
 name: Deploy Falcon to EKS via ArgoCD
+# label-default-namespace.yaml parses the cluster name out of this title
+# (workflow_run events do not carry the triggering run's inputs).
+run-name: Deploy Falcon to ${{ inputs.eks_cluster }}
 
 on:
   workflow_dispatch:

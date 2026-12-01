@@ -1,0 +1,74 @@
+name: Disable Falcon injection on default namespace
+
+on:
+  # Runs after every completed "Deploy Falcon to EKS via ArgoCD" run.
+  # Note: workflow_run only fires for workflow files on the default branch.
+  workflow_run:
+    workflows: ['Deploy Falcon to EKS via ArgoCD']
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      eks_cluster:
+        description: 'Target EKS cluster name'
+        required: true
+        default: 'jwong08-eks-cluster'
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: us-west-2
+  NAMESPACE: default
+  INJECTION_LABEL: sensor.falcon-system.crowdstrike.com/injection=disabled
+
+jobs:
+  label:
+    # Only label after a successful deploy (or a manual run).
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve target cluster
+        env:
+          DISPATCH_CLUSTER: ${{ inputs.eks_cluster }}
+          # Set by deploy-falcon.yaml's run-name: "Deploy Falcon to <cluster>".
+          UPSTREAM_TITLE: ${{ github.event.workflow_run.display_title }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            CLUSTER="$DISPATCH_CLUSTER"
+          else
+            CLUSTER="${UPSTREAM_TITLE#Deploy Falcon to }"
+            if [ "$CLUSTER" = "$UPSTREAM_TITLE" ]; then
+              echo "cannot parse cluster name from upstream run title '$UPSTREAM_TITLE'" >&2
+              exit 1
+            fi
+          fi
+          if ! [[ "$CLUSTER" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]]; then
+            echo "cluster name '$CLUSTER' must be lowercase letters, digits and '-'" >&2
+            exit 1
+          fi
+          echo "target cluster: $CLUSTER"
+          echo "EKS_CLUSTER=$CLUSTER" >> "$GITHUB_ENV"
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd #v6.3.0
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Update kubeconfig for target cluster
+        run: |
+          set -euo pipefail
+          aws eks update-kubeconfig \
+            --name "$EKS_CLUSTER" \
+            --region "$AWS_REGION" \
+            --alias "$EKS_CLUSTER"
+          kubectl config use-context "$EKS_CLUSTER"
+          kubectl get ns "$NAMESPACE"
+
+      - name: Label ${{ env.NAMESPACE }} namespace
+        run: |
+          set -euo pipefail
+          kubectl label namespace "$NAMESPACE" "$INJECTION_LABEL" --overwrite
+          kubectl get ns "$NAMESPACE" --show-labels
